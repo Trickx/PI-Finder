@@ -18,6 +18,7 @@
 #include <pcl/Sizer.h>
 #include <pcl/Timer.h>
 #include <pcl/TreeBox.h>
+#include <pcl/Version.h>
 
 #if defined( __PCL_MACOSX )
 #  include <CoreGraphics/CoreGraphics.h>
@@ -282,6 +283,15 @@ public:
    {
       return new FinderInstance( static_cast<const FinderInstance&>( p ) );
    }
+
+   bool CanProcessCommandLines() const override
+   {
+      return true;
+   }
+
+   // "Finder" opens the search window; "Finder --startup" (startup script)
+   // opens it only if the option Open at startup is enabled.
+   int ProcessCommandLine( const StringList& argv ) const override;
 };
 
 FinderProcess* TheFinderProcess = nullptr;
@@ -579,17 +589,25 @@ public:
       return openAtStartup;
    }
 
-   // The core is still starting up when modules are loaded, so the window is
-   // opened from a timer once the event loop is running.
+   // Called from OnLoad(). The core is still starting up then, so the window
+   // is opened from a timer once the event loop is running.
+   //
+   // Since version 1.9.6 the core regards OnLoad() as part of the module's
+   // installation and rejects StartTimer() there (API error 0x006c). On these
+   // versions the startup script etc/startup/Finder.scp runs the command
+   // "Finder --startup" instead, when all modules have been installed.
    void ScheduleStartupLaunch()
    {
-      if ( !OpenAtStartup() )
-         return;
-      m_startupTimer = std::make_unique<Timer>();
-      m_startupTimer->SetSingleShot();
-      m_startupTimer->SetInterval( 1.0 );
-      m_startupTimer->OnTimer( (Timer::timer_event_handler)&FinderInterface::e_StartupTimer, *this );
-      m_startupTimer->Start();
+      if ( TimersAllowedInOnLoad() )
+         if ( OpenAtStartup() )
+            StartStartupTimer();
+   }
+
+   // Called for the command "Finder --startup".
+   void StartupCommand()
+   {
+      if ( OpenAtStartup() && !TimersAllowedInOnLoad() )
+         StartStartupTimer();
    }
 
 private:
@@ -1092,6 +1110,27 @@ private:
       m_launchPending = false;
    }
 
+   static bool TimersAllowedInOnLoad()
+   {
+      int major = PixInsightVersion::Major();
+      int minor = PixInsightVersion::Minor();
+      int release = PixInsightVersion::Release();
+      if ( major != 1 )
+         return major < 1;
+      if ( minor != 9 )
+         return minor < 9;
+      return release < 6;
+   }
+
+   void StartStartupTimer()
+   {
+      m_startupTimer = std::make_unique<Timer>();
+      m_startupTimer->SetSingleShot();
+      m_startupTimer->SetInterval( 1.0 );
+      m_startupTimer->OnTimer( (Timer::timer_event_handler)&FinderInterface::e_StartupTimer, *this );
+      m_startupTimer->Start();
+   }
+
    void e_StartupTimer( Timer& )
    {
       Guarded( [this]()
@@ -1189,6 +1228,18 @@ private:
 ProcessInterface* FinderProcess::DefaultInterface() const
 {
    return TheFinderInterface;
+}
+
+int FinderProcess::ProcessCommandLine( const StringList& argv ) const
+{
+   if ( TheFinderInterface == nullptr )
+      return 1;
+   if ( argv.Contains( String( "--startup" ) ) )
+   {
+      TheFinderInterface->StartupCommand();
+      return 0;
+   }
+   return TheFinderInterface->ProcessInterface::Launch() ? 0 : 1;
 }
 
 void FinderModule::OnLoad()

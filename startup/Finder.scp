@@ -1,0 +1,11 @@
+// ----------------------------------------------------------------------------
+// Finder startup script - installed as <PixInsight>/etc/startup/Finder.scp
+// ----------------------------------------------------------------------------
+// Opens the Finder window when PixInsight starts, if the Finder option
+// "Open at startup" is enabled. Needed since PixInsight 1.9.6, where a module
+// cannot open a window or start a timer while it is being installed.
+// ----------------------------------------------------------------------------
+
+#script-id finder_startup
+
+.Finder --startup

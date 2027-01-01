@@ -118,7 +118,13 @@ selbst; [windows/vc17/PCL.vcxproj](windows/vc17/PCL.vcxproj) ersetzt es.
 2. In PixInsight: **Process > Modules > Install Modules…**, das Modul aus
    `bin/<platform>-<arch>/` wählen. Zwischen zwei Installationsversuchen
    empfiehlt sich ein Neustart von PixInsight.
-3. Aufruf über **Process > Tricx > Finder**.
+3. Ab PixInsight 1.9.6 für **Open at startup**:
+   [startup/Finder.scp](startup/Finder.scp) mit dem Skript *CodeSign* in
+   PixInsight signieren und `Finder.scp` samt `Finder.xsgn` nach
+   `<PixInsight>/etc/startup/` kopieren. Ein Modul darf dort während seiner
+   Installation kein Fenster und keinen Timer mehr starten; das Startskript
+   ruft deshalb `Finder --startup` auf, sobald alle Module geladen sind.
+4. Aufruf über **Process > Tricx > Finder**.
 
 Das Modul hieß früher **ProcessSearch** (`ProcessSearch-pxm.dylib`) bzw.
 **Search** (`Search-pxm.dylib`). Vor der Installation von `Finder-pxm.dylib`
