@@ -16,7 +16,6 @@
 #include <pcl/PushButton.h>
 #include <pcl/Settings.h>
 #include <pcl/Sizer.h>
-#include <pcl/TimePoint.h>
 #include <pcl/Timer.h>
 #include <pcl/TreeBox.h>
 #include <pcl/Version.h>
@@ -33,13 +32,12 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
-#include <fstream>
 #include <memory>
 #include <vector>
 
 #define MODULE_VERSION_MAJOR     1
 #define MODULE_VERSION_MINOR     0
-#define MODULE_VERSION_REVISION  3
+#define MODULE_VERSION_REVISION  4
 #define MODULE_VERSION_BUILD     0
 #define MODULE_VERSION_LANGUAGE  eng
 
@@ -524,8 +522,6 @@ public:
       dynamic = false;
       // Opened from a process icon (blue triangle): close again after launching.
       m_launchedFromInstance = instance != nullptr || m_executingInstance;
-      Trace( String().Format( "Launch: instance=%d executingInstance=%d -> launchedFromInstance=%d",
-                              int( instance != nullptr ), int( m_executingInstance ), int( m_launchedFromInstance ) ) );
       try
       {
          if ( m_gui == nullptr )
@@ -610,9 +606,7 @@ public:
    // Called for the command "Finder --startup".
    void StartupCommand()
    {
-      bool openAtStartup = OpenAtStartup();
-      Trace( String( "Startup command: open at startup=" ) + (openAtStartup ? "1" : "0") );
-      if ( openAtStartup && !TimersAllowedInOnLoad() )
+      if ( OpenAtStartup() && !TimersAllowedInOnLoad() )
          StartStartupTimer();
    }
 
@@ -708,8 +702,6 @@ private:
    bool m_windowActive = true;
    bool m_launchedFromInstance = false;
    bool m_executingInstance = false;
-   bool m_hidingSelf = false;
-   bool m_lastVisible = false;
    bool m_startupShowPending = false;
    int m_startupShowTicks = 0;
    int m_startupShowRetries = 0;
@@ -923,9 +915,6 @@ private:
       SetSizer( m_gui->sizer );
       SetWindowTitle( "Finder" );
       OnMove( (Control::move_event_handler)&FinderInterface::e_WindowMoved, *this );
-      OnShow( (Control::event_handler)&FinderInterface::e_WindowShown, *this );
-      OnHide( (Control::event_handler)&FinderInterface::e_WindowHidden, *this );
-      OnClose( (Control::close_event_handler)&FinderInterface::e_WindowClose, *this );
       AdjustToContents();
       RestoreWindowWidth();
 
@@ -1138,16 +1127,9 @@ private:
    {
       FocusTimerPause pause( m_focusTimer.get() );
 
-      Trace( "Launching " + (m_pendingType == EntryType::Process ? String( m_pendingProcessId ) : m_pendingScriptPath)
-             + String().Format( " (close=%d launchedFromInstance=%d)", int( m_pendingClose ), int( m_launchedFromInstance ) ) );
-
       ClearSearch();
       if ( m_pendingClose )
-      {
-         m_hidingSelf = true;
          Hide();
-         m_hidingSelf = false;
-      }
       else if ( MinimizeWithoutFocus() )
          Collapse();
 
@@ -1162,7 +1144,6 @@ private:
       // The focus state changed while the timer was stopped; take it over
       // without treating it as a focus loss.
       m_windowActive = IsVisible() && IsActiveWindow();
-      Trace( String().Format( "Launch returned: visible=%d active=%d", int( IsVisible() ), int( m_windowActive ) ) );
    }
 
    // No exception may leave an event handler: the dispatcher does not catch
@@ -1235,7 +1216,6 @@ private:
       Guarded( [this]()
       {
          m_startupTimer->Stop();
-         Trace( "Startup launch" );
          m_startupShowTicks = 0;
          m_startupShowRetries = 0;
          m_startupShowPending = true;
@@ -1254,8 +1234,6 @@ private:
       if ( visible )
       {
          m_startupShowPending = false;
-         if ( m_startupShowRetries > 0 )
-            Trace( String().Format( "Startup show succeeded after %d retries", m_startupShowRetries ) );
          return;
       }
       if ( ++m_startupShowTicks < StartupShowTicks )
@@ -1263,12 +1241,10 @@ private:
       if ( m_startupShowRetries >= MaxStartupShowRetries )
       {
          m_startupShowPending = false;
-         Trace( "Startup show failed: window still not visible, giving up" );
          return;
       }
       m_startupShowTicks = 0;
       ++m_startupShowRetries;
-      Trace( String().Format( "Window not visible after startup launch, retry %d", m_startupShowRetries ) );
       ProcessInterface::Launch();
    }
 
@@ -1293,11 +1269,6 @@ private:
          SaveWindowPosition( Position() );
       }
       bool visible = IsVisible();
-      if ( visible != m_lastVisible )
-      {
-         m_lastVisible = visible;
-         Trace( visible ? "Focus timer: window is visible" : "Focus timer: window is no longer visible" );
-      }
       CheckStartupShow( visible );
       if ( !visible )
          return;
@@ -1313,55 +1284,6 @@ private:
       else if ( !m_windowActive && active )
          UnfoldResults();
       m_windowActive = active;
-   }
-
-   // Diagnostics for windows that disappear: every show/hide/close of the
-   // Finder window is written to the Console and appended to a log file,
-   // with the time and its cause.
-   static String TraceFilePath()
-   {
-#ifdef __PCL_MACOSX
-      return File::HomeDirectory() + "/Library/Logs/PixInsight-Finder.log";
-#else
-      return File::HomeDirectory() + "/PixInsight-Finder.log";
-#endif
-   }
-
-   static void Trace( const String& message )
-   {
-      String time = TimePoint::Now().ToString();
-      try
-      {
-         Console().WriteLn( "<end><cbr>[Finder debug] " + time + "  " + message );
-      }
-      catch ( ... )
-      {
-      }
-      try
-      {
-         std::ofstream file( TraceFilePath().ToUTF8().c_str(), std::ios::out | std::ios::app );
-         if ( file )
-            file << time.ToUTF8().c_str() << "  " << message.ToUTF8().c_str() << '\n';
-      }
-      catch ( ... )
-      {
-      }
-   }
-
-   void e_WindowShown( Control& )
-   {
-      Trace( "Window shown" );
-   }
-
-   void e_WindowHidden( Control& )
-   {
-      Trace( m_hidingSelf ? "Window hidden by Finder (launch with close)"
-                          : "Window hidden, NOT by Finder" );
-   }
-
-   void e_WindowClose( Control&, bool& )
-   {
-      Trace( "Window closed by the user or the core" );
    }
 
    void e_WindowMoved( Control&, const pcl::Point& newPosition, const pcl::Point& )
