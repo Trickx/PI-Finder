@@ -9,7 +9,7 @@ on:
     inputs:
       pcl_ref:
         description: 'PCL git ref (branch, tag or commit) of https://gitlab.com/pixinsight/PCL'
-        default: 'master'
+        default: '5a3902196a7d7a701385a7113cbdce2976ae1a85'
 
 concurrency:
   group: build-${{ github.event.pull_request.number || github.ref }}
@@ -17,7 +17,11 @@ concurrency:
 
 env:
   PCL_REPO: https://gitlab.com/pixinsight/PCL.git
-  PCL_REF: ${{ inputs.pcl_ref || 'master' }}
+  # Pinned to PCL 2.11.0 (PixInsight 1.9.5 build 1706). Later versions no longer
+  # contain the RFC6234 library that build.sh expects, and modules built with
+  # them may not load in older PixInsight versions. Keep the default of pcl_ref
+  # above in step.
+  PCL_REF: ${{ inputs.pcl_ref || '5a3902196a7d7a701385a7113cbdce2976ae1a85' }}
 
 jobs:
   build:
