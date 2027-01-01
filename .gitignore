@@ -19,3 +19,6 @@
 
 # Compiled documentation (doc/make-doc.sh, then compiled in PixInsight)
 /doc/build/
+
+# Downloaded CI artifacts and release packages
+/dist/
