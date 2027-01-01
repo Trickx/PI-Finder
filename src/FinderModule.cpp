@@ -16,6 +16,7 @@
 #include <pcl/PushButton.h>
 #include <pcl/Settings.h>
 #include <pcl/Sizer.h>
+#include <pcl/TimePoint.h>
 #include <pcl/Timer.h>
 #include <pcl/TreeBox.h>
 #include <pcl/Version.h>
@@ -32,6 +33,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -522,6 +524,8 @@ public:
       dynamic = false;
       // Opened from a process icon (blue triangle): close again after launching.
       m_launchedFromInstance = instance != nullptr || m_executingInstance;
+      Trace( String().Format( "Launch: instance=%d executingInstance=%d -> launchedFromInstance=%d",
+                              int( instance != nullptr ), int( m_executingInstance ), int( m_launchedFromInstance ) ) );
       try
       {
          if ( m_gui == nullptr )
@@ -606,7 +610,9 @@ public:
    // Called for the command "Finder --startup".
    void StartupCommand()
    {
-      if ( OpenAtStartup() && !TimersAllowedInOnLoad() )
+      bool openAtStartup = OpenAtStartup();
+      Trace( String( "Startup command: open at startup=" ) + (openAtStartup ? "1" : "0") );
+      if ( openAtStartup && !TimersAllowedInOnLoad() )
          StartStartupTimer();
    }
 
@@ -702,6 +708,13 @@ private:
    bool m_windowActive = true;
    bool m_launchedFromInstance = false;
    bool m_executingInstance = false;
+   bool m_hidingSelf = false;
+   bool m_lastVisible = false;
+   bool m_startupShowPending = false;
+   int m_startupShowTicks = 0;
+   int m_startupShowRetries = 0;
+   static constexpr int StartupShowTicks = 4;      // focus timer ticks (4 x 0.25 s)
+   static constexpr int MaxStartupShowRetries = 5;
    bool m_visibilityCheckPending = false;
    bool m_savePositionEnabled = false;
    bool m_collapsed = false;
@@ -709,6 +722,9 @@ private:
    int m_candidateWidth = 0;
    bool m_resultsHeightMeasured = false;
    bool m_resultsShown = true;
+   // The result list is folded away while Finder has no focus; the query and
+   // the results are kept and reappear when the focus returns.
+   bool m_resultsFolded = false;
 
    static constexpr int VisibleResultRows = 3;
    static constexpr int ExpandedSearchWidth = 100;
@@ -757,7 +773,8 @@ private:
          return;
       m_collapsed = false;
       m_gui->search.SetScaledMinWidth( ExpandedSearchWidth );
-      m_gui->results.SetVisible( m_resultsShown );
+      m_resultsFolded = false;
+      m_gui->results.SetVisible( ResultsVisible() );
       SetVariableSize();
       AdjustToContents();
       SetFixedHeight();
@@ -766,8 +783,34 @@ private:
       m_gui->search.Focus();
    }
 
+   bool ResultsVisible() const
+   {
+      return m_resultsShown && !m_collapsed && !m_resultsFolded;
+   }
+
+   // Focus lost with a query: only the height shrinks to the search line;
+   // the width, the query and the result list stay as they are.
+   void FoldResults()
+   {
+      if ( m_resultsFolded || m_collapsed || !m_resultsShown )
+         return;
+      m_resultsFolded = true;
+      m_gui->results.Hide();
+      UpdateWindowHeight();
+   }
+
+   void UnfoldResults()
+   {
+      if ( !m_resultsFolded )
+         return;
+      m_resultsFolded = false;
+      m_gui->results.SetVisible( ResultsVisible() );
+      UpdateWindowHeight();
+   }
+
    void ClearSearch()
    {
+      m_resultsFolded = false;
       m_gui->search.Clear();
       m_gui->search.Focus();
       RefreshResults();
@@ -880,6 +923,9 @@ private:
       SetSizer( m_gui->sizer );
       SetWindowTitle( "Finder" );
       OnMove( (Control::move_event_handler)&FinderInterface::e_WindowMoved, *this );
+      OnShow( (Control::event_handler)&FinderInterface::e_WindowShown, *this );
+      OnHide( (Control::event_handler)&FinderInterface::e_WindowHidden, *this );
+      OnClose( (Control::close_event_handler)&FinderInterface::e_WindowClose, *this );
       AdjustToContents();
       RestoreWindowWidth();
 
@@ -987,7 +1033,7 @@ private:
       if ( m_resultsShown == query.IsEmpty() )
       {
          m_resultsShown = !query.IsEmpty();
-         m_gui->results.SetVisible( m_resultsShown && !m_collapsed );
+         m_gui->results.SetVisible( ResultsVisible() );
          UpdateWindowHeight();
       }
 
@@ -1049,13 +1095,61 @@ private:
       m_launchTimer->Start();
    }
 
+   // Stops the focus timer for its lifetime and restarts it afterwards, also
+   // when the launch throws.
+   class FocusTimerPause
+   {
+   public:
+
+      explicit FocusTimerPause( Timer* timer ) : m_timer( timer )
+      {
+         if ( m_timer != nullptr )
+            m_timer->Stop();
+      }
+
+      ~FocusTimerPause()
+      {
+         try
+         {
+            if ( m_timer != nullptr )
+               m_timer->Start();
+         }
+         catch ( ... )
+         {
+         }
+      }
+
+   private:
+
+      Timer* m_timer;
+   };
+
    // The search window either closes or stays open behind the launched
    // process or script, with an empty query and no result list.
+   //
+   // ExecuteScript() runs synchronously: a script's modal dialog runs a
+   // nested event loop inside this timer handler. The focus timer would keep
+   // firing in that loop and collapse/resize the Finder window as soon as the
+   // dialog takes the focus; changing a top-level window's geometry there
+   // crashed in Qt's Cocoa backing store flush (null pointer, which no
+   // try/catch can intercept). So every change to the Finder window is made
+   // before the launch, and the focus timer is paused until it returns.
    void LaunchPending()
    {
+      FocusTimerPause pause( m_focusTimer.get() );
+
+      Trace( "Launching " + (m_pendingType == EntryType::Process ? String( m_pendingProcessId ) : m_pendingScriptPath)
+             + String().Format( " (close=%d launchedFromInstance=%d)", int( m_pendingClose ), int( m_launchedFromInstance ) ) );
+
       ClearSearch();
       if ( m_pendingClose )
+      {
+         m_hidingSelf = true;
          Hide();
+         m_hidingSelf = false;
+      }
+      else if ( MinimizeWithoutFocus() )
+         Collapse();
 
       if ( m_pendingType == EntryType::Process )
       {
@@ -1064,6 +1158,11 @@ private:
       }
       else
          Console().ExecuteScript( m_pendingScriptPath );
+
+      // The focus state changed while the timer was stopped; take it over
+      // without treating it as a focus loss.
+      m_windowActive = IsVisible() && IsActiveWindow();
+      Trace( String().Format( "Launch returned: visible=%d active=%d", int( IsVisible() ), int( m_windowActive ) ) );
    }
 
    // No exception may leave an event handler: the dispatcher does not catch
@@ -1136,8 +1235,41 @@ private:
       Guarded( [this]()
       {
          m_startupTimer->Stop();
+         Trace( "Startup launch" );
+         m_startupShowTicks = 0;
+         m_startupShowRetries = 0;
+         m_startupShowPending = true;
          ProcessInterface::Launch();
       } );
+   }
+
+   // During startup (seen in contained windowing mode) the core sometimes
+   // accepts the launch but never shows the window: no show event, and
+   // IsVisible() stays false. Called from the focus timer: if the window has
+   // not appeared after a second, the launch is repeated a few times.
+   void CheckStartupShow( bool visible )
+   {
+      if ( !m_startupShowPending )
+         return;
+      if ( visible )
+      {
+         m_startupShowPending = false;
+         if ( m_startupShowRetries > 0 )
+            Trace( String().Format( "Startup show succeeded after %d retries", m_startupShowRetries ) );
+         return;
+      }
+      if ( ++m_startupShowTicks < StartupShowTicks )
+         return;
+      if ( m_startupShowRetries >= MaxStartupShowRetries )
+      {
+         m_startupShowPending = false;
+         Trace( "Startup show failed: window still not visible, giving up" );
+         return;
+      }
+      m_startupShowTicks = 0;
+      ++m_startupShowRetries;
+      Trace( String().Format( "Window not visible after startup launch, retry %d", m_startupShowRetries ) );
+      ProcessInterface::Launch();
    }
 
    void e_FocusTimer( Timer& )
@@ -1160,13 +1292,76 @@ private:
          m_savePositionEnabled = true;
          SaveWindowPosition( Position() );
       }
-      if ( !IsVisible() )
+      bool visible = IsVisible();
+      if ( visible != m_lastVisible )
+      {
+         m_lastVisible = visible;
+         Trace( visible ? "Focus timer: window is visible" : "Focus timer: window is no longer visible" );
+      }
+      CheckStartupShow( visible );
+      if ( !visible )
          return;
       TrackExpandedWidth();
       bool active = IsActiveWindow();
-      if ( m_windowActive && !active && MinimizeWithoutFocus() )
-         Collapse();
+      if ( m_windowActive && !active )
+      {
+         if ( MinimizeWithoutFocus() )
+            Collapse();
+         else
+            FoldResults();
+      }
+      else if ( !m_windowActive && active )
+         UnfoldResults();
       m_windowActive = active;
+   }
+
+   // Diagnostics for windows that disappear: every show/hide/close of the
+   // Finder window is written to the Console and appended to a log file,
+   // with the time and its cause.
+   static String TraceFilePath()
+   {
+#ifdef __PCL_MACOSX
+      return File::HomeDirectory() + "/Library/Logs/PixInsight-Finder.log";
+#else
+      return File::HomeDirectory() + "/PixInsight-Finder.log";
+#endif
+   }
+
+   static void Trace( const String& message )
+   {
+      String time = TimePoint::Now().ToString();
+      try
+      {
+         Console().WriteLn( "<end><cbr>[Finder debug] " + time + "  " + message );
+      }
+      catch ( ... )
+      {
+      }
+      try
+      {
+         std::ofstream file( TraceFilePath().ToUTF8().c_str(), std::ios::out | std::ios::app );
+         if ( file )
+            file << time.ToUTF8().c_str() << "  " << message.ToUTF8().c_str() << '\n';
+      }
+      catch ( ... )
+      {
+      }
+   }
+
+   void e_WindowShown( Control& )
+   {
+      Trace( "Window shown" );
+   }
+
+   void e_WindowHidden( Control& )
+   {
+      Trace( m_hidingSelf ? "Window hidden by Finder (launch with close)"
+                          : "Window hidden, NOT by Finder" );
+   }
+
+   void e_WindowClose( Control&, bool& )
+   {
+      Trace( "Window closed by the user or the core" );
    }
 
    void e_WindowMoved( Control&, const pcl::Point& newPosition, const pcl::Point& )
@@ -1178,12 +1373,21 @@ private:
    // Clicking into the search line (or activating the window) expands it.
    void e_SearchGetFocus( Control& )
    {
-      Guarded( [this]() { Expand(); } );
+      Guarded( [this]()
+      {
+         Expand();
+         UnfoldResults();
+      } );
    }
 
    void e_TextUpdated( Edit&, const String& )
    {
-      Guarded( [this]() { RefreshResults(); } );
+      Guarded( [this]()
+      {
+         // Typing means Finder has the focus, even before the timer notices.
+         UnfoldResults();
+         RefreshResults();
+      } );
    }
 
    void e_NodeActivated( TreeBox&, TreeBox::Node&, int )
