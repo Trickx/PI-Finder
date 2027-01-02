@@ -131,9 +131,26 @@ selbst; [windows/vc17/PCL.vcxproj](windows/vc17/PCL.vcxproj) ersetzt es.
    `<PixInsight>/etc/startup/` kopieren. Ein Modul darf dort während seiner
    Installation kein Fenster und keinen Timer mehr starten; das Startskript
    ruft deshalb `Finder --startup` auf, sobald alle Module geladen sind.
-   Update-Pakete dürfen keine Dateien in `etc/` enthalten, das Skript muss
-   also immer von Hand kopiert werden. Fehlt es, weist Finder in den
-   Preferences und in der Konsole darauf hin.
+   Update-Pakete dürfen keine Dateien in `etc/` enthalten. Sie liefern beide
+   Dateien deshalb unter `doc/tools/Finder/startup/` mit (beim Packen aus
+   [startup/](startup/) dorthin kopieren). Ist **Open at startup**
+   eingeschaltet und fehlt das Skript in `etc/startup/`, weist Finder in der
+   Konsole darauf hin und zeigt nach OK in den Preferences
+   den fertigen Kopierbefehl für die jeweilige Plattform und Installation.
+   Mit den Standardpfaden lautet er:
+
+   ```sh
+   # macOS
+   sudo cp "/Applications/PixInsight/doc/tools/Finder/startup/Finder.scp" "/Applications/PixInsight/doc/tools/Finder/startup/Finder.xsgn" "/Applications/PixInsight/etc/startup/"
+   # Linux
+   sudo cp "/opt/PixInsight/doc/tools/Finder/startup/Finder.scp" "/opt/PixInsight/doc/tools/Finder/startup/Finder.xsgn" "/opt/PixInsight/etc/startup/"
+   ```
+
+   ```bat
+   :: Windows, Eingabeaufforderung als Administrator
+   copy "C:\Program Files\PixInsight\doc\tools\Finder\startup\Finder.*" "C:\Program Files\PixInsight\etc\startup"
+   ```
+
 4. Aufruf über **Process > Tricx > Finder**.
 
 Das Modul hieß früher **ProcessSearch** (`ProcessSearch-pxm.dylib`) bzw.

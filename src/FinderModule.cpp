@@ -1491,9 +1491,14 @@ private:
       m_launchPending = false;
    }
 
-   // The startup script is not part of the update packages, since PixInsight
-   // does not accept packages with files in its etc directory. The user has to
-   // copy it there once.
+   // PixInsight does not accept update packages with files in its etc directory.
+   // The packages therefore deliver the startup script with the documentation,
+   // and the user has to copy it to etc/startup once.
+   static String DeliveredScriptDirectory()
+   {
+      return PixInsightSettings::GlobalString( "Application/DocDirectory" ) + "/tools/Finder/startup";
+   }
+
    static String StartupScriptDirectory()
    {
       return PixInsightSettings::GlobalString( "Application/EtcDirectory" ) + "/startup";
@@ -1510,18 +1515,38 @@ private:
 
    static void ShowStartupScriptHint()
    {
-      String directory = StartupScriptDirectory();
+      String source = DeliveredScriptDirectory();
+      String target = StartupScriptDirectory();
+      bool delivered = File::Exists( source + "/Finder.scp" ) && File::Exists( source + "/Finder.xsgn" );
 #ifdef __PCL_WINDOWS
-      directory = File::UnixPathToWindows( directory );
+      source = File::UnixPathToWindows( source );
+      target = File::UnixPathToWindows( target );
+      String command = "copy \"" + source + "\\Finder.*\" \"" + target + "\"";
+      const char* where = "a command prompt opened with <i>Run as administrator</i>";
+#else
+      String command = "sudo cp \"" + source + "/Finder.scp\" \"" + source + "/Finder.xsgn\" \"" + target + "/\"";
+      const char* where = "a terminal";
 #endif
-      MessageBox( "<p><b>Open at startup</b> needs a startup script, which is not installed yet. "
-                  "Since version 1.9.6, PixInsight requires it, and its update system cannot install it.</p>"
-                  "<p>1. Download <i>Finder.scp</i> and <i>Finder.xsgn</i> from<br/>"
-                  + String( StartupScriptURL ) + "</p>"
-                  "<p>2. Copy both files, unmodified, to<br/>"
-                  + directory + "</p>"
-                  "<p>3. Restart PixInsight.</p>",
-                  "Finder", StdIcon::Information ).Execute();
+      String text = "<p><b>Open at startup</b> needs a startup script, which is not installed yet. "
+                    "Since version 1.9.6, PixInsight requires it, and its update system cannot install it.</p>";
+      if ( delivered )
+      {
+         // Also on the console, where it can be selected and copied.
+         Console console;
+         console.Show();
+         console.NoteLn( "<end><cbr>* Finder: To install the startup script, run this command:" );
+         console.WriteLn( "<raw>" + command + "</raw>" );
+         text += "<p>1. Run this command in " + String( where ) + " (also on the process console, to copy it):<br/>"
+                 + command + "</p>"
+                 "<p>2. Restart PixInsight.</p>";
+      }
+      else
+         text += "<p>1. Download <i>Finder.scp</i> and <i>Finder.xsgn</i> from<br/>"
+                 + String( StartupScriptURL ) + "</p>"
+                 "<p>2. Copy both files, unmodified, to<br/>"
+                 + target + "</p>"
+                 "<p>3. Restart PixInsight.</p>";
+      MessageBox( text, "Finder", StdIcon::Information ).Execute();
    }
 
    // For users who enabled the option before the script was necessary: a note

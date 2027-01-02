@@ -8,17 +8,14 @@
 \brief { Search and launch installed processes and PJSR scripts by name. }
 
 \description {
-Finder is a compact search window for all processes and feature scripts installed in PixInsight.
-While you type, it lists the processes and scripts whose names contain the search text; \k {Return} or a double click launches the selected one.
-This way any process or script is only a few keystrokes away, without searching through the Process and Script menus.
+Finder is a compact search window for all processes and feature scripts installed in PixInsight. While you type, it lists the processes and scripts whose names contain the search text; \k {Return} or a double click launches the selected one. This way any process or script is only a few keystrokes away, without searching through the Process and Script menus.
 
 \figure {
 \figtag \s {Finder.} Typing a part of a name lists the matching processes and scripts, each with its icon; the first match is selected.
 \image images/Finder.png
 }
 
-Finder is available as \m {Process > Tricx > Finder}.
-Optionally it opens when PixInsight starts and stays in the background as a narrow search line, ready for the next search.
+Finder is available as \m {Process > Tricx > Finder}. Optionally it opens when PixInsight starts and stays in the background as a narrow search line, ready for the next search.
 }
 
 \usage {
@@ -38,8 +35,7 @@ Optionally it opens when PixInsight starts and stays in the background as a narr
    { Move the selection by ten rows. }
    { \k {Return} }
    {
-Launches the selected process or runs the selected script globally.
-The search field is cleared and the result list is hidden; the window stays open in the background unless \lref close_after_launch {Close after launch} is enabled.
+Launches the selected process or runs the selected script globally. The search field is cleared and the result list is hidden; the window stays open in the background unless \lref close_after_launch {Close after launch} is enabled.
    }
    { Double click }
    { Launches the process or script under the mouse pointer, as \k {Return}. }
@@ -52,8 +48,7 @@ The search field is cleared and the result list is hidden; the window stays open
 \definition {
    { New instance (blue triangle) }
    {
-Drag it onto the workspace to create a Finder process icon.
-Executing the icon (or double-clicking it) opens the search window; opened this way, the window always closes after launching a process or script.
+Drag it onto the workspace to create a Finder process icon. Executing the icon (or double-clicking it) opens the search window; opened this way, the window always closes after launching a process or script.
    }
    { Browse documentation }
    { Opens this document. }
@@ -68,28 +63,32 @@ The preferences are stored with the PixInsight settings and apply to all session
 \definition {
    { Open at startup }
    {
-Opens Finder automatically when PixInsight starts. The window position is restored across sessions.
-Since PixInsight 1.9.6, this option needs the startup script \c {Finder.scp} and its signature \c {Finder.xsgn} in the folder \c {etc/startup} of the PixInsight installation.
-The update system of PixInsight cannot install files there. Download both files from \xref https://github.com/Trickx/PI-Finder/releases {the Finder releases} and copy them unmodified.
+Opens Finder automatically when PixInsight starts. The window position is restored across sessions. Since PixInsight 1.9.6, this option needs the startup script \c {Finder.scp} and its signature \c {Finder.xsgn} in the folder \c {etc/startup} of the PixInsight installation. The update system of PixInsight cannot install files there, so both files have to be copied once. They are delivered in the folder \c {doc/tools/Finder/startup} of the installation and are also available from \xref https://github.com/Trickx/PI-Finder/releases {the Finder releases}.
+
+If this option is enabled and the script is missing, Finder shows the command to copy it, with the paths of the running installation, when the preferences are closed with OK. For the default installation folders, the commands are:
+
+macOS, in a terminal:
+\verbatim {sudo cp "/Applications/PixInsight/doc/tools/Finder/startup/Finder.scp" "/Applications/PixInsight/doc/tools/Finder/startup/Finder.xsgn" "/Applications/PixInsight/etc/startup/"}
+
+Linux, in a terminal:
+\verbatim {sudo cp "/opt/PixInsight/doc/tools/Finder/startup/Finder.scp" "/opt/PixInsight/doc/tools/Finder/startup/Finder.xsgn" "/opt/PixInsight/etc/startup/"}
+
+Windows, in a command prompt opened with \e {Run as administrator}:
+\verbatim {copy "C:\\Program Files\\PixInsight\\doc\\tools\\Finder\\startup\\Finder.*" "C:\\Program Files\\PixInsight\\etc\\startup"}
+
+Restart PixInsight afterwards.
    }
    { \label close_after_launch Close after launch }
    {
-Closes Finder after launching a process or script with \k {Return}.
-Otherwise the window stays open behind the launched process or script (as a narrow search line, if \s {Minimize} is enabled).
+Closes Finder after launching a process or script with \k {Return}. Otherwise the window stays open behind the launched process or script (as a narrow search line, if \s {Minimize} is enabled).
    }
    { Minimize }
    {
-Shrinks Finder to a narrow search line while it does not have the focus.
-Clicking into the search line, or launching Finder again, restores the full window.
-Enabled by default.
+Shrinks Finder to a narrow search line while it does not have the focus. Clicking into the search line, or launching Finder again, restores the full window. Enabled by default.
    }
    { Keep in top right corner }
    {
-Always places Finder in the top right corner of its screen, below the menu bar or a panel.
-It returns there when the screen resolution changes, during a session or between two sessions, and after the window has been moved or resized.
-Drag the window to another screen to keep it in the corner of that screen; if its screen is no longer connected, the primary screen is used.
-In contained windowing mode, where all windows are inside the main window of PixInsight, Finder is placed in the top right corner of the workspace instead and follows the size of the main window. Panels docked at the right side are not taken into account. On Wayland, the option has no effect.
-Disabled by default.
+Always places Finder in the top right corner of its screen, below the menu bar or a panel. It returns there when the screen resolution changes, during a session or between two sessions, and after the window has been moved or resized. Drag the window to another screen to keep it in the corner of that screen; if its screen is no longer connected, the primary screen is used. In contained windowing mode, where all windows are inside the main window of PixInsight, Finder is placed in the top right corner of the workspace instead and follows the size of the main window. Panels docked at the right side are not taken into account. On Wayland, the option has no effect. Disabled by default.
    }
 }
 }
@@ -103,12 +102,9 @@ Finder lists the \e {feature scripts} of these folders and their subfolders:
    { Further folders in the environment variable \c {PIXINSIGHT_SCRIPT_PATHS}, separated as in \c {PATH}: by semicolons on Windows, by colons on macOS and Linux. }
 }
 
-A JavaScript file (\c {.js}) is listed only if it declares a \c {#feature-id} directive, as PixInsight requires for the Script menu.
-Files without it are mostly parts that a main script includes with \c {#include}; run on their own, they fail.
-Command scripts (\c {.scp}) are always listed.
+A JavaScript file (\c {.js}) is listed only if it declares a \c {#feature-id} directive, as PixInsight requires for the Script menu. Files without it are mostly parts that a main script includes with \c {#include}; run on their own, they fail. Command scripts (\c {.scp}) are always listed.
 
-A script is shown with the icon of its \c {#feature-icon} directive (SVG, XPM, PNG and other formats); a relative path is resolved from the folder of the script, \c {@script_icons_dir/} from \c {rsc/icons/script} of the installation.
-Scripts without a loadable icon get a generic document icon.
+A script is shown with the icon of its \c {#feature-icon} directive (SVG, XPM, PNG and other formats); a relative path is resolved from the folder of the script, \c {@script_icons_dir/} from \c {rsc/icons/script} of the installation. Scripts without a loadable icon get a generic document icon.
 
 \note {
 The list is built when Finder is opened for the first time in a session. Scripts installed later appear after a restart of PixInsight.
