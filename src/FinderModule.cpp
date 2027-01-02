@@ -22,11 +22,15 @@
 
 #if defined( __PCL_MACOSX )
 #  include <CoreGraphics/CoreGraphics.h>
+#  include <objc/message.h>
+#  include <objc/runtime.h>
 #elif defined( __PCL_WINDOWS )
 #  define NOMINMAX
 #  include <windows.h>
 #else
 #  include <X11/Xlib.h>
+#  include <dlfcn.h>
+#  include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -46,22 +50,255 @@ using namespace pcl;
 namespace
 {
 
+#if defined( __PCL_MACOSX )
+// Cocoa calls through the Objective-C runtime, since the AppKit headers cannot
+// be included in C++.
+template <typename R, typename... Args>
+R CocoaSend( id object, const char* selector, Args... args )
+{
+   return reinterpret_cast<R (*)( id, SEL, Args... )>( objc_msgSend )( object, sel_registerName( selector ), args... );
+}
+
+CGRect CocoaRect( id object, const char* selector )
+{
+#  if defined( __x86_64__ )
+   return reinterpret_cast<CGRect (*)( id, SEL )>( objc_msgSend_stret )( object, sel_registerName( selector ) );
+#  else
+   return CocoaSend<CGRect>( object, selector );
+#  endif
+}
+#endif
+
+// A display in global coordinates. The work area excludes the menu bar, the
+// Dock, the taskbar and panels.
+struct DisplayArea
+{
+   pcl::Rect bounds;
+   pcl::Rect workArea;
+};
+
+// The active displays, the primary one first. Empty if they are unknown.
+std::vector<DisplayArea> ActiveDisplays()
+{
+   std::vector<DisplayArea> displays;
+
+#if defined( __PCL_MACOSX )
+   // The first screen is the primary one. Cocoa has its origin at the lower
+   // left corner of that screen, with y pointing upwards.
+   id screens = CocoaSend<id>( reinterpret_cast<id>( objc_getClass( "NSScreen" ) ), "screens" );
+   unsigned long count = CocoaSend<unsigned long>( screens, "count" );
+   double primaryHeight = 0;
+   for ( unsigned long i = 0; i < count; ++i )
+   {
+      id screen = CocoaSend<id>( screens, "objectAtIndex:", i );
+      CGRect frame = CocoaRect( screen, "frame" );
+      if ( i == 0 )
+         primaryHeight = frame.size.height;
+      auto toGlobal = [primaryHeight]( const CGRect& r )
+      {
+         return pcl::Rect( int( r.origin.x ), int( primaryHeight - r.origin.y - r.size.height ),
+                           int( r.origin.x + r.size.width ), int( primaryHeight - r.origin.y ) );
+      };
+      displays.push_back( { toGlobal( frame ), toGlobal( CocoaRect( screen, "visibleFrame" ) ) } );
+   }
+#elif defined( __PCL_WINDOWS )
+   EnumDisplayMonitors( nullptr, nullptr,
+      []( HMONITOR monitor, HDC, LPRECT, LPARAM data ) -> BOOL
+      {
+         auto& displays = *reinterpret_cast<std::vector<DisplayArea>*>( data );
+         MONITORINFO info = { sizeof( MONITORINFO ) };
+         if ( GetMonitorInfo( monitor, &info ) )
+         {
+            auto toRect = []( const RECT& r ) { return pcl::Rect( r.left, r.top, r.right, r.bottom ); };
+            bool primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            displays.insert( primary ? displays.begin() : displays.end(),
+                             DisplayArea{ toRect( info.rcMonitor ), toRect( info.rcWork ) } );
+         }
+         return TRUE;
+      }, reinterpret_cast<LPARAM>( &displays ) );
+#else
+   Display* display = XOpenDisplay( nullptr );
+   if ( display == nullptr )
+      return displays;
+
+   int screen = DefaultScreen( display );
+
+   // The X screen spans all monitors. Xinerama knows the single ones; it is
+   // loaded at run time to avoid a further dependency.
+   struct XineramaScreen
+   {
+      int number;
+      short x, y, width, height;
+   };
+   static void* xinerama = dlopen( "libXinerama.so.1", RTLD_LAZY );
+   if ( xinerama != nullptr )
+   {
+      auto queryScreens = reinterpret_cast<XineramaScreen* (*)( Display*, int* )>( dlsym( xinerama, "XineramaQueryScreens" ) );
+      int count = 0;
+      XineramaScreen* screens = (queryScreens != nullptr) ? queryScreens( display, &count ) : nullptr;
+      if ( screens != nullptr )
+      {
+         for ( int i = 0; i < count; ++i )
+         {
+            int x = screens[i].x, y = screens[i].y;
+            pcl::Rect r( x, y, x + screens[i].width, y + screens[i].height );
+            displays.push_back( { r, r } );
+         }
+         XFree( screens );
+      }
+   }
+   if ( displays.empty() )
+   {
+      pcl::Rect r( 0, 0, XDisplayWidth( display, screen ), XDisplayHeight( display, screen ) );
+      displays.push_back( { r, r } );
+   }
+
+   // x, y, width and height of the work area of the first virtual desktop.
+   Atom type;
+   int format = 0;
+   unsigned long count = 0, remaining = 0;
+   unsigned char* data = nullptr;
+   if ( XGetWindowProperty( display, RootWindow( display, screen ), XInternAtom( display, "_NET_WORKAREA", False ),
+                            0, 4, False, AnyPropertyType, &type, &format, &count, &remaining, &data ) == Success
+     && data != nullptr )
+   {
+      if ( format == 32 && count == 4 )
+      {
+         const long* area = reinterpret_cast<const long*>( data );
+         for ( DisplayArea& d : displays )
+         {
+            pcl::Rect r( Max( d.bounds.x0, int( area[0] ) ), Max( d.bounds.y0, int( area[1] ) ),
+                         Min( d.bounds.x1, int( area[0] + area[2] ) ), Min( d.bounds.y1, int( area[1] + area[3] ) ) );
+            if ( r.x0 < r.x1 && r.y0 < r.y1 )
+               d.workArea = r;
+         }
+      }
+      XFree( data );
+   }
+   XCloseDisplay( display );
+#endif
+
+   return displays;
+}
+
+// The right edge, in global coordinates, of the PixInsight main window: the
+// largest visible top-level window of this process that contains the given x.
+// False if it is unknown, e.g. on Wayland.
+bool MainWindowRightEdge( int x, int& rightEdge )
+{
+   struct Search
+   {
+      int x;
+      int right = 0;
+      int64 area = 0;
+
+      void Check( int left, int width, int height )
+      {
+         if ( x >= left && x < left + width && int64( width )*height > area )
+         {
+            area = int64( width )*height;
+            right = left + width;
+         }
+      }
+   } search{ x };
+
+#if defined( __PCL_MACOSX )
+   id application = CocoaSend<id>( reinterpret_cast<id>( objc_getClass( "NSApplication" ) ), "sharedApplication" );
+   id windows = CocoaSend<id>( application, "windows" );
+   unsigned long count = CocoaSend<unsigned long>( windows, "count" );
+   for ( unsigned long i = 0; i < count; ++i )
+   {
+      id window = CocoaSend<id>( windows, "objectAtIndex:", i );
+      if ( CocoaSend<BOOL>( window, "isVisible" ) )
+      {
+         CGRect r = CocoaRect( window, "frame" );
+         search.Check( int( r.origin.x ), int( r.size.width ), int( r.size.height ) );
+      }
+   }
+#elif defined( __PCL_WINDOWS )
+   EnumWindows(
+      []( HWND window, LPARAM data ) -> BOOL
+      {
+         DWORD process = 0;
+         GetWindowThreadProcessId( window, &process );
+         RECT r;
+         POINT origin = { 0, 0 };
+         // The client area, since the frame has invisible borders.
+         if ( process == GetCurrentProcessId() && IsWindowVisible( window ) && !IsIconic( window )
+           && GetClientRect( window, &r ) && ClientToScreen( window, &origin ) )
+            reinterpret_cast<Search*>( data )->Check( int( origin.x ), int( r.right ), int( r.bottom ) );
+         return TRUE;
+      }, reinterpret_cast<LPARAM>( &search ) );
+#else
+   Display* display = XOpenDisplay( nullptr );
+   if ( display == nullptr )
+      return false;
+   // A window may vanish in the meantime. The default handler would terminate
+   // the whole application then.
+   auto previousHandler = XSetErrorHandler( []( Display*, XErrorEvent* ) { return 0; } );
+   ::Window root = DefaultRootWindow( display );
+   auto property = [display]( ::Window window, const char* name, long length, unsigned long& count )
+   {
+      Atom type;
+      int format = 0;
+      unsigned long remaining = 0;
+      unsigned char* data = nullptr;
+      count = 0;
+      if ( XGetWindowProperty( display, window, XInternAtom( display, name, False ), 0, length, False,
+                               AnyPropertyType, &type, &format, &count, &remaining, &data ) != Success || format != 32 )
+         count = 0;
+      return data;
+   };
+   unsigned long windowCount = 0;
+   unsigned char* windows = property( root, "_NET_CLIENT_LIST", 4096, windowCount );
+   for ( unsigned long i = 0; i < windowCount; ++i )
+   {
+      ::Window window = reinterpret_cast<const unsigned long*>( windows )[i];
+      unsigned long pidCount = 0;
+      unsigned char* pid = property( window, "_NET_WM_PID", 1, pidCount );
+      bool own = pidCount == 1 && *reinterpret_cast<const unsigned long*>( pid ) == (unsigned long)( getpid() );
+      if ( pid != nullptr )
+         XFree( pid );
+      XWindowAttributes attributes;
+      int left = 0, top = 0;
+      ::Window child;
+      if ( own && XGetWindowAttributes( display, window, &attributes ) != 0 && attributes.map_state == IsViewable
+        && XTranslateCoordinates( display, window, root, 0, 0, &left, &top, &child ) )
+         search.Check( left, attributes.width, attributes.height );
+   }
+   if ( windows != nullptr )
+      XFree( windows );
+   XSync( display, False );
+   XSetErrorHandler( previousHandler );
+   XCloseDisplay( display );
+#endif
+
+   rightEdge = search.right;
+   return search.area > 0;
+}
+
+// True while the user may be dragging or resizing a window.
+bool IsMouseButtonPressed()
+{
+#if defined( __PCL_MACOSX )
+   return CGEventSourceButtonState( kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft );
+#elif defined( __PCL_WINDOWS )
+   return ((GetAsyncKeyState( VK_LBUTTON ) | GetAsyncKeyState( VK_RBUTTON )) & 0x8000) != 0;
+#else
+   Display* display = XOpenDisplay( nullptr );
+   if ( display == nullptr )
+      return false;
+   ::Window root, child;
+   int rootX, rootY, x, y;
+   unsigned int mask = 0;
+   XQueryPointer( display, DefaultRootWindow( display ), &root, &child, &rootX, &rootY, &x, &y, &mask );
+   XCloseDisplay( display );
+   return (mask & (Button1Mask | Button3Mask)) != 0;
+#endif
+}
+
 void RestoreVisiblePosition( Control& window, const pcl::Point* savedPosition )
 {
-   auto isVisibleOnDisplay = []( const pcl::Rect& windowRect, const pcl::Rect& displayRect )
-   {
-      int visibleWidth = Min( windowRect.x1, displayRect.x1 ) - Max( windowRect.x0, displayRect.x0 );
-      int visibleHeight = Min( windowRect.y1, displayRect.y1 ) - Max( windowRect.y0, displayRect.y0 );
-      return visibleWidth >= Min( 64, windowRect.Width() ) &&
-             visibleHeight >= Min( 32, windowRect.Height() );
-   };
-
-   auto moveToDisplayCenter = [&window]( const pcl::Rect& displayRect )
-   {
-      window.Move( displayRect.x0 + (displayRect.Width() - window.FrameWidth())/2,
-                   displayRect.y0 + (displayRect.Height() - window.FrameHeight())/2 );
-   };
-
    pcl::Rect windowRect = window.FrameRect();
    if ( savedPosition != nullptr )
    {
@@ -71,89 +308,53 @@ void RestoreVisiblePosition( Control& window, const pcl::Point* savedPosition )
       windowRect.y0 = savedPosition->y;
    }
 
-#if defined( __PCL_MACOSX )
-   uint32_t displayCount = 0;
-   if ( CGGetActiveDisplayList( 0, nullptr, &displayCount ) != kCGErrorSuccess || displayCount == 0 )
+   std::vector<DisplayArea> displays = ActiveDisplays();
+   if ( displays.empty() )
       return;
 
-   std::vector<CGDirectDisplayID> displays( displayCount );
-   if ( CGGetActiveDisplayList( displayCount, displays.data(), &displayCount ) != kCGErrorSuccess )
-      return;
-
-   pcl::Rect primaryDisplay;
-   std::vector<pcl::Rect> displayRects;
-   for ( uint32_t i = 0; i < displayCount; ++i )
+   for ( const DisplayArea& display : displays )
    {
-      CGRect bounds = CGDisplayBounds( displays[i] );
-      pcl::Rect displayRect( int( bounds.origin.x ), int( bounds.origin.y ),
-                             int( bounds.origin.x + bounds.size.width ),
-                             int( bounds.origin.y + bounds.size.height ) );
-      if ( i == 0 )
-         primaryDisplay = displayRect;
-      if ( displays[i] == CGMainDisplayID() )
-         primaryDisplay = displayRect;
-      displayRects.push_back( displayRect );
-   }
-
-   for ( const pcl::Rect& displayRect : displayRects )
-      if ( isVisibleOnDisplay( windowRect, displayRect ) )
+      const pcl::Rect& r = display.bounds;
+      int visibleWidth = Min( windowRect.x1, r.x1 ) - Max( windowRect.x0, r.x0 );
+      int visibleHeight = Min( windowRect.y1, r.y1 ) - Max( windowRect.y0, r.y0 );
+      if ( visibleWidth >= Min( 64, windowRect.Width() ) && visibleHeight >= Min( 32, windowRect.Height() ) )
       {
          if ( savedPosition != nullptr )
             window.Move( *savedPosition );
          return;
       }
-   if ( displayRects.empty() )
-      return;
-   moveToDisplayCenter( primaryDisplay );
-#elif defined( __PCL_WINDOWS )
-   struct DisplayRectangles
-   {
-      std::vector<pcl::Rect> displays;
-      pcl::Rect primary;
-      bool hasPrimary = false;
-   } displayRects;
-   EnumDisplayMonitors( nullptr, nullptr,
-      []( HMONITOR monitor, HDC, LPRECT bounds, LPARAM data ) -> BOOL
-      {
-         auto& rectangles = *reinterpret_cast<DisplayRectangles*>( data );
-         pcl::Rect displayRect( bounds->left, bounds->top, bounds->right, bounds->bottom );
-         rectangles.displays.push_back( displayRect );
-         MONITORINFO monitorInfo = { sizeof( MONITORINFO ) };
-         if ( GetMonitorInfo( monitor, &monitorInfo ) && (monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0 )
-         {
-            rectangles.primary = displayRect;
-            rectangles.hasPrimary = true;
-         }
-         if ( rectangles.displays.size() == 1 && !rectangles.hasPrimary )
-            rectangles.primary = displayRect;
-         return TRUE;
-      }, reinterpret_cast<LPARAM>( &displayRects ) );
-
-   for ( const pcl::Rect& displayRect : displayRects.displays )
-      if ( isVisibleOnDisplay( windowRect, displayRect ) )
-      {
-         if ( savedPosition != nullptr )
-            window.Move( *savedPosition );
-         return;
-      }
-   if ( !displayRects.displays.empty() )
-      moveToDisplayCenter( displayRects.primary );
-#else
-   Display* display = XOpenDisplay( nullptr );
-   if ( display == nullptr )
-      return;
-
-   int screen = DefaultScreen( display );
-   pcl::Rect displayRect( 0, 0, XDisplayWidth( display, screen ), XDisplayHeight( display, screen ) );
-   XCloseDisplay( display );
-   if ( isVisibleOnDisplay( windowRect, displayRect ) )
-   {
-      if ( savedPosition != nullptr )
-         window.Move( *savedPosition );
    }
-   else
-      moveToDisplayCenter( displayRect );
-#endif
+
+   const pcl::Rect& primary = displays.front().bounds;
+   window.Move( primary.x0 + (primary.Width() - windowRect.Width())/2,
+                primary.y0 + (primary.Height() - windowRect.Height())/2 );
+}
+
+// The position of a window in the upper right corner of the display that shows
+// the largest part of it, or of the primary display if none does. False if the
+// displays are unknown.
+bool TopRightPosition( const pcl::Rect& windowRect, pcl::Point& position )
+{
+   std::vector<DisplayArea> displays = ActiveDisplays();
+   if ( displays.empty() )
+      return false;
+
+   const DisplayArea* best = &displays.front();
+   int64 bestArea = 0;
+   for ( const DisplayArea& display : displays )
+   {
+      const pcl::Rect& r = display.bounds;
+      int64 width = Min( windowRect.x1, r.x1 ) - Max( windowRect.x0, r.x0 );
+      int64 height = Min( windowRect.y1, r.y1 ) - Max( windowRect.y0, r.y0 );
+      if ( width > 0 && height > 0 && width*height > bestArea )
+      {
+         best = &display;
+         bestArea = width*height;
+      }
+   }
+   position.x = Max( best->workArea.x0, best->workArea.x1 - windowRect.Width() );
+   position.y = best->workArea.y0;
+   return true;
 }
 
 const char* const SearchIconSVG =
@@ -498,8 +699,11 @@ public:
    {
       PreferencesDialog dialog;
       if ( dialog.Execute() == StdDialogCode::Ok )
+      {
+         m_keepTopRight = KeepTopRight(); // applied by the focus timer
          if ( StartupScriptMissing() )
             ShowStartupScriptHint();
+      }
    }
 
    ProcessImplementation* NewProcess() const override
@@ -586,6 +790,13 @@ public:
       return closeAfterLaunch;
    }
 
+   static bool KeepTopRight()
+   {
+      bool keepTopRight = false;
+      Settings::Read( KeepTopRightKey(), keepTopRight );
+      return keepTopRight;
+   }
+
    static bool OpenAtStartup()
    {
       bool openAtStartup = false;
@@ -633,6 +844,12 @@ private:
          minimize.SetToolTip( "Shrink Finder to a narrow search line while it does not have the focus." );
          minimize.SetChecked( MinimizeWithoutFocus() );
 
+         keepTopRight.SetText( "Keep in top right corner" );
+         keepTopRight.SetToolTip( "Always place Finder in the top right corner of its screen, also after the screen "
+                                  "resolution has changed. Drag the window to another screen to keep it there. "
+                                  "In contained windowing mode: in the top right corner of the workspace." );
+         keepTopRight.SetChecked( KeepTopRight() );
+
          ok.SetText( "OK" );
          ok.SetDefault();
          ok.OnClick( (Button::click_event_handler)&PreferencesDialog::e_Click, *this );
@@ -649,6 +866,7 @@ private:
          sizer.Add( openAtStartup );
          sizer.Add( closeAfterLaunch );
          sizer.Add( minimize );
+         sizer.Add( keepTopRight );
          sizer.AddSpacing( 8 );
          sizer.Add( buttons );
          SetSizer( sizer );
@@ -662,6 +880,7 @@ private:
       CheckBox openAtStartup;
       CheckBox closeAfterLaunch;
       CheckBox minimize;
+      CheckBox keepTopRight;
       PushButton ok;
       PushButton cancel;
       HorizontalSizer buttons;
@@ -674,6 +893,7 @@ private:
             Settings::Write( OpenAtStartupKey(), openAtStartup.IsChecked() );
             Settings::Write( CloseAfterLaunchKey(), closeAfterLaunch.IsChecked() );
             Settings::Write( MinimizeKey(), minimize.IsChecked() );
+            Settings::Write( KeepTopRightKey(), keepTopRight.IsChecked() );
             Ok();
          }
          else
@@ -715,6 +935,13 @@ private:
    static constexpr int MaxStartupShowRetries = 5;
    bool m_visibilityCheckPending = false;
    bool m_savePositionEnabled = false;
+   bool m_keepTopRight = false;
+   int m_topRightTicks = 0;            // since the displays were last checked
+   pcl::Rect m_topRightFrame = pcl::Rect( 0 );     // window at that check
+   pcl::Point m_topRightTarget = pcl::Point( 0 );  // last requested position
+   int m_topRightAttempts = 0;
+   static constexpr int TopRightCheckTicks = 4;    // focus timer ticks (4 x 0.25 s)
+   static constexpr int MaxTopRightAttempts = 3;
    bool m_collapsed = false;
    int m_expandedWidth = 0;
    int m_candidateWidth = 0;
@@ -824,6 +1051,11 @@ private:
       return "Interfaces/Finder/CloseAfterLaunch";
    }
 
+   static IsoString KeepTopRightKey()
+   {
+      return "Interfaces/Finder/KeepTopRight";
+   }
+
    static IsoString OpenAtStartupKey()
    {
       return "Interfaces/Finder/OpenAtStartup";
@@ -889,11 +1121,74 @@ private:
       }
    }
 
+   // In contained windowing mode (since PixInsight 1.9.6, and the default) the
+   // window lives inside the main window, so screen coordinates do not apply to
+   // it. A change of the setting takes effect at the next start, hence it is
+   // read only once.
+   static bool ContainedWindows()
+   {
+      static const bool contained = !TimersAllowedInOnLoad()/*1.9.6 or later*/ &&
+                                    PixInsightSettings::GlobalFlag( "MainWindow/ContainedWindows" );
+      return contained;
+   }
+
+   // The position in the upper right corner of the workspace. In this mode
+   // (measured with 1.9.6) Position() and Move() are relative to the workspace,
+   // while FrameRect() is the client area relative to the decorated window, so
+   // its left edge is the width of the border. PCL does not report the size of
+   // the workspace; it ends at the right edge of the main window.
+   bool ContainedTopRightPosition( pcl::Point& position ) const
+   {
+      pcl::Point client = LocalToGlobal( pcl::Point( 0, 0 ) );
+      int rightEdge;
+      if ( !MainWindowRightEdge( client.x, rightEdge ) )
+         return false;
+      int border = FrameRect().x0;
+      if ( border < 0 || border > LogicalPixelsToPhysical( 16 ) )
+         border = LogicalPixelsToPhysical( 3 );
+      int workspaceLeft = client.x - border - Position().x;
+      position.x = Max( 0, rightEdge - workspaceLeft - Width() - 2*border );
+      position.y = 0;
+      return true;
+   }
+
+   // Called from the focus timer. PCL reports no display changes, so they are
+   // polled: at once if the window was moved or resized, otherwise every second.
+   void UpdateTopRightPosition()
+   {
+      if ( !m_keepTopRight )
+         return;
+      pcl::Point origin = Position();
+      pcl::Rect size = FrameRect();
+      pcl::Rect frame( origin.x, origin.y, origin.x + size.Width(), origin.y + size.Height() );
+      bool frameChanged = frame != m_topRightFrame;
+      if ( !frameChanged && ++m_topRightTicks < TopRightCheckTicks )
+         return;
+      // Do not pull the window away while it is being dragged or resized.
+      if ( IsMouseButtonPressed() )
+         return;
+      m_topRightTicks = 0;
+      m_topRightFrame = frame;
+
+      pcl::Point target;
+      if ( !(ContainedWindows() ? ContainedTopRightPosition( target ) : TopRightPosition( frame, target )) )
+         return;
+      // A window manager may refuse the exact position; do not fight it.
+      if ( frameChanged || target != m_topRightTarget )
+         m_topRightAttempts = 0;
+      m_topRightTarget = target;
+      if ( origin == target || m_topRightAttempts >= MaxTopRightAttempts )
+         return;
+      ++m_topRightAttempts;
+      Move( target );
+   }
+
    std::vector<std::unique_ptr<SearchEntry>> m_entries;
 
    void InitializeControls()
    {
       m_gui = std::make_unique<GUIData>( *this );
+      m_keepTopRight = KeepTopRight();
 
       m_gui->search.SetScaledMinWidth( ExpandedSearchWidth );
       m_gui->search.OnGetFocus( (Control::event_handler)&FinderInterface::e_SearchGetFocus, *this );
@@ -1306,9 +1601,11 @@ private:
 
    void UpdateFocusState()
    {
+      bool restored = false;
       if ( m_visibilityCheckPending && IsVisible() )
       {
          m_visibilityCheckPending = false;
+         restored = true;
          IsoString key = SettingsKey() + "Geometry/";
          pcl::Point savedPosition = Position();
          bool hasSavedPosition = Settings::Read( key + "Left", savedPosition.x ) &&
@@ -1323,6 +1620,10 @@ private:
       CheckStartupShow( visible );
       if ( !visible )
          return;
+      // Right after a move the reported geometry may still be the old one,
+      // which could select the wrong display.
+      if ( !restored )
+         UpdateTopRightPosition();
       TrackExpandedWidth();
       bool active = IsActiveWindow();
       if ( m_windowActive && !active )

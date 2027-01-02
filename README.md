@@ -25,15 +25,22 @@ Finder steht im Menü unter **Process > Tricx > Finder**.
   oder Skripts immer wieder.
 - Die Liste wird beim ersten Öffnen aufgebaut; neu hinzugefügte Skripte
   erscheinen nach einem Neustart von PixInsight.
-- Die Optionen **Open at startup**, **Close after launch** und **Minimize**
-  werden über den Preferences-Knopf (Schraubenschlüssel) neben dem blauen
-  Dreieck eingestellt.
+- Die Optionen **Open at startup**, **Close after launch**, **Minimize** und
+  **Keep in top right corner** werden über den Preferences-Knopf
+  (Schraubenschlüssel) neben dem blauen Dreieck eingestellt.
 - Mit der Option **Close after launch** schließt sich das Suchfenster, wenn ein
   Prozess oder Skript mit Return gestartet wird. Ohne die Option bleibt es
   geöffnet (mit **Minimize** als schmale Suchzeile).
 - Mit der Option **Open at startup** öffnet sich das Suchfenster automatisch
   beim Start von PixInsight. Die Fensterposition wird über Sitzungen hinweg
   wiederhergestellt.
+- Mit der Option **Keep in top right corner** (standardmäßig aus) bleibt das
+  Suchfenster immer in der rechten oberen Ecke seines Bildschirms, auch wenn
+  sich die Auflösung während einer Sitzung oder zwischen zwei Sitzungen ändert.
+  Auf einen anderen Bildschirm gezogen, bleibt es in dessen Ecke. Im
+  Contained-Windows-Modus (Standard ab PixInsight 1.9.6) gilt stattdessen die
+  rechte obere Ecke der Arbeitsfläche im Hauptfenster; rechts angedockte Panels
+  werden dabei nicht berücksichtigt. Unter Wayland ist die Option wirkungslos.
 
 ## Skriptordner
 

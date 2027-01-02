@@ -83,6 +83,14 @@ Shrinks Finder to a narrow search line while it does not have the focus.
 Clicking into the search line, or launching Finder again, restores the full window.
 Enabled by default.
    }
+   { Keep in top right corner }
+   {
+Always places Finder in the top right corner of its screen, below the menu bar or a panel.
+It returns there when the screen resolution changes, during a session or between two sessions, and after the window has been moved or resized.
+Drag the window to another screen to keep it in the corner of that screen; if its screen is no longer connected, the primary screen is used.
+In contained windowing mode, where all windows are inside the main window of PixInsight, Finder is placed in the top right corner of the workspace instead and follows the size of the main window. Panels docked at the right side are not taken into account. On Wayland, the option has no effect.
+Disabled by default.
+   }
 }
 }
 
