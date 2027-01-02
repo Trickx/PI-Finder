@@ -37,7 +37,7 @@
 
 #define MODULE_VERSION_MAJOR     1
 #define MODULE_VERSION_MINOR     0
-#define MODULE_VERSION_REVISION  4
+#define MODULE_VERSION_REVISION  5
 #define MODULE_VERSION_BUILD     0
 #define MODULE_VERSION_LANGUAGE  eng
 
@@ -497,7 +497,9 @@ public:
    void EditPreferences() override
    {
       PreferencesDialog dialog;
-      dialog.Execute();
+      if ( dialog.Execute() == StdDialogCode::Ok )
+         if ( StartupScriptMissing() )
+            ShowStartupScriptHint();
    }
 
    ProcessImplementation* NewProcess() const override
@@ -536,6 +538,8 @@ public:
             LoadEntries();
             RefreshResults();
          }
+
+         WarnStartupScriptMissing();
 
          Show();
          Expand();
@@ -702,6 +706,8 @@ private:
    bool m_windowActive = true;
    bool m_launchedFromInstance = false;
    bool m_executingInstance = false;
+   bool m_startupScriptChecked = false;
+   static constexpr const char* StartupScriptURL = "https://github.com/Trickx/PI-Finder/releases";
    bool m_startupShowPending = false;
    int m_startupShowTicks = 0;
    int m_startupShowRetries = 0;
@@ -1188,6 +1194,51 @@ private:
    {
       Guarded( [this]() { LaunchPending(); } );
       m_launchPending = false;
+   }
+
+   // The startup script is not part of the update packages, since PixInsight
+   // does not accept packages with files in its etc directory. The user has to
+   // copy it there once.
+   static String StartupScriptDirectory()
+   {
+      return PixInsightSettings::GlobalString( "Application/EtcDirectory" ) + "/startup";
+   }
+
+   // True if Open at startup is enabled, but cannot work.
+   static bool StartupScriptMissing()
+   {
+      if ( TimersAllowedInOnLoad() || !OpenAtStartup() )
+         return false;
+      String path = StartupScriptDirectory() + "/Finder";
+      return !File::Exists( path + ".scp" ) || !File::Exists( path + ".xsgn" );
+   }
+
+   static void ShowStartupScriptHint()
+   {
+      String directory = StartupScriptDirectory();
+#ifdef __PCL_WINDOWS
+      directory = File::UnixPathToWindows( directory );
+#endif
+      MessageBox( "<p><b>Open at startup</b> needs a startup script, which is not installed yet. "
+                  "Since version 1.9.6, PixInsight requires it, and its update system cannot install it.</p>"
+                  "<p>1. Download <i>Finder.scp</i> and <i>Finder.xsgn</i> from<br/>"
+                  + String( StartupScriptURL ) + "</p>"
+                  "<p>2. Copy both files, unmodified, to<br/>"
+                  + directory + "</p>"
+                  "<p>3. Restart PixInsight.</p>",
+                  "Finder", StdIcon::Information ).Execute();
+   }
+
+   // For users who enabled the option before the script was necessary: a note
+   // on the console, once per session.
+   void WarnStartupScriptMissing()
+   {
+      if ( m_startupScriptChecked )
+         return;
+      m_startupScriptChecked = true;
+      if ( StartupScriptMissing() )
+         Console().WarningLn( "<end><cbr>** Finder: Open at startup needs the startup script Finder.scp, which is not installed. "
+                              "Open the Finder preferences and click OK for instructions." );
    }
 
    static bool TimersAllowedInOnLoad()

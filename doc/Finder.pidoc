@@ -67,7 +67,11 @@ The preferences are stored with the PixInsight settings and apply to all session
 
 \definition {
    { Open at startup }
-   { Opens Finder automatically when PixInsight starts. The window position is restored across sessions. }
+   {
+Opens Finder automatically when PixInsight starts. The window position is restored across sessions.
+Since PixInsight 1.9.6, this option needs the startup script \c {Finder.scp} and its signature \c {Finder.xsgn} in the folder \c {etc/startup} of the PixInsight installation.
+The update system of PixInsight cannot install files there. Download both files from \xref https://github.com/Trickx/PI-Finder/releases {the Finder releases} and copy them unmodified.
+   }
    { \label close_after_launch Close after launch }
    {
 Closes Finder after launching a process or script with \k {Return}.

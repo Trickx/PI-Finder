@@ -124,6 +124,9 @@ selbst; [windows/vc17/PCL.vcxproj](windows/vc17/PCL.vcxproj) ersetzt es.
    `<PixInsight>/etc/startup/` kopieren. Ein Modul darf dort während seiner
    Installation kein Fenster und keinen Timer mehr starten; das Startskript
    ruft deshalb `Finder --startup` auf, sobald alle Module geladen sind.
+   Update-Pakete dürfen keine Dateien in `etc/` enthalten, das Skript muss
+   also immer von Hand kopiert werden. Fehlt es, weist Finder in den
+   Preferences und in der Konsole darauf hin.
 4. Aufruf über **Process > Tricx > Finder**.
 
 Das Modul hieß früher **ProcessSearch** (`ProcessSearch-pxm.dylib`) bzw.
